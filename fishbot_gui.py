@@ -176,11 +176,14 @@ def is_admin():
 
 
 def match_score(gray, tpl, tpl_bin):
-    """คะแนนความเหมือน 0-1  ลองทั้งภาพเทาปกติ และภาพขาวดำ (ทนพื้นหลังโปร่งใสที่เปลี่ยนไป)"""
-    s1 = float(np.nan_to_num(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED).max()))
+    """คืน (คะแนนความเหมือน 0-1, ตำแหน่งมุมซ้ายบน)
+    ลองทั้งภาพเทาปกติ และภาพขาวดำ (ทนพื้นหลังโปร่งใสที่เปลี่ยนไป)"""
+    r1 = np.nan_to_num(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED))
+    _, m1, _, l1 = cv2.minMaxLoc(r1)
     _, g_bin = cv2.threshold(gray, 170, 255, cv2.THRESH_BINARY)
-    s2 = float(np.nan_to_num(cv2.matchTemplate(g_bin, tpl_bin, cv2.TM_CCOEFF_NORMED).max()))
-    return max(s1, s2)
+    r2 = np.nan_to_num(cv2.matchTemplate(g_bin, tpl_bin, cv2.TM_CCOEFF_NORMED))
+    _, m2, _, l2 = cv2.minMaxLoc(r2)
+    return (float(m1), l1) if m1 >= m2 else (float(m2), l2)
 
 
 # ---------------------------------------------------------------- capture
@@ -494,8 +497,8 @@ class App(ctk.CTk):
         ctk.CTkButton(btns, text="📁 เลือกไฟล์ภาพ", width=130, fg_color=ACCENT,
                       text_color="#06262a", hover_color="#1aa0a2",
                       command=lambda: self.pick_image("template")).pack(side="left")
-        ctk.CTkLabel(btns, text="ใช้สกรีนช็อตที่มีอยู่แล้วก็ได้",
-                     text_color="#8a93a5").pack(side="left", padx=8)
+        ctk.CTkButton(btns, text="🧪 ทดสอบข้อความ", width=130, fg_color="#2a2f3a",
+                      hover_color="#3a4150", command=self.test_bite).pack(side="left", padx=8)
 
         # minigame
         c4 = self.card(body, "มินิเกมดึงปลา (คุมกรอบเขียวให้ครอบปลา)")
@@ -755,6 +758,59 @@ class App(ctk.CTk):
         vis = cv2.resize(vis, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
         cv2.imwrite(DEBUG_FILE, vis)
 
+    def test_bite(self):
+        """วัดคะแนนความเหมือนตอนข้อความ 'กดเพื่อเริ่มดึง' ขึ้นอยู่จริง แล้วตั้ง threshold ให้อัตโนมัติ"""
+        if self.running:
+            self.log("หยุดบอทก่อนแล้วค่อยทดสอบ")
+            return
+        if not os.path.exists(TEMPLATE_FILE):
+            self.log("⚠ ยังไม่มี bite.png  ครอปข้อความก่อน")
+            return
+        backend = self.backend.get()
+        self.log("🧪 ทดสอบข้อความ: สลับไปเกม แล้วทำให้ข้อความ 'กดเพื่อเริ่มดึง' ขึ้นค้างไว้ ภายใน 4 วิ")
+
+        def work():
+            g = None
+            try:
+                tpl = cv2.imread(TEMPLATE_FILE, 0)
+                _, tb = cv2.threshold(tpl, 170, 255, cv2.THRESH_BINARY)
+                time.sleep(4)
+                g = Grabber(backend, gray=False)
+                best, n = 0.0, 0
+                end = time.time() + 2.5
+                while time.time() < end:
+                    f = g.grab()
+                    if f is None:
+                        continue
+                    gray = cv2.cvtColor(f, cv2.COLOR_BGR2GRAY) if f.ndim == 3 else f
+                    if gray.shape[0] < tpl.shape[0] or gray.shape[1] < tpl.shape[1]:
+                        self.log(f"⚠ ภาพหน้าจอ {gray.shape[1]}x{gray.shape[0]} เล็กกว่าภาพต้นแบบ")
+                        return
+                    best = max(best, match_score(gray, tpl, tb)[0])
+                    n += 1
+                    time.sleep(0.03)
+                if n == 0:
+                    self.log("⚠ จับภาพหน้าจอไม่ได้ ลองสลับ mss/dxcam")
+                    return
+                if best < 0.6:
+                    self.log(f"🧪 คะแนนสูงสุด {best:.2f} ต่ำเกินไป  ข้อความอาจยังไม่ขึ้น หรือภาพต้นแบบไม่ตรง "
+                             f"(ลองครอปใหม่ให้ชิดข้อความ / เช็กว่าความละเอียดเกมตรงกับภาพ)")
+                    return
+                thr = round(min(0.95, max(0.5, best - 0.08)), 2)
+                self.log(f"🧪 คะแนนตอนข้อความขึ้น {best:.2f}  → ตั้งความเหมือนของภาพเป็น {thr:.2f} ให้แล้ว")
+
+                def apply():
+                    self.thr.set(thr)
+                    self.thr_label.configure(text=f"ความเหมือนของภาพ  {thr:.2f}")
+                self.after(0, apply)
+            except Exception as ex:
+                self.log(f"⚠ ทดสอบผิดพลาด: {ex}")
+            finally:
+                if g:
+                    g.close()
+
+        threading.Thread(target=work, daemon=True).start()
+
     def test_key(self):
         """ทดสอบส่งปุ่ม: สลับไปที่เกม (หรือ Notepad) ภายใน 3 วินาที"""
         if self.running:
@@ -939,6 +995,21 @@ class App(ctk.CTk):
                 roi = (x, y, w, h)
         elif br and bs and scr:
             self.log(f"⚠ ภาพที่ครอปขนาด {bs[0]}x{bs[1]} ไม่ตรงหน้าจอ {scr[0]}x{scr[1]} จึงสแกนทั้งจอ")
+        if roi is None and not br:
+            # ยังไม่เคยบันทึกตำแหน่ง: ลองหาจาก capture.png ที่ใช้ครอป
+            try:
+                shot = cv2.imread(SHOT_FILE, 0)
+                if (shot is not None and scr and [shot.shape[1], shot.shape[0]] == list(scr)
+                        and shot.shape[0] >= tpl.shape[0] and shot.shape[1] >= tpl.shape[1]):
+                    r = cv2.matchTemplate(shot, tpl, cv2.TM_CCOEFF_NORMED)
+                    _, mx, _, loc = cv2.minMaxLoc(r)
+                    if mx > 0.95:
+                        pad = 60
+                        x, y = max(0, loc[0] - pad), max(0, loc[1] - pad)
+                        roi = (x, y, min(scr[0] - x, tpl.shape[1] + 2 * pad),
+                               min(scr[1] - y, tpl.shape[0] + 2 * pad))
+            except Exception:
+                pass
         try:
             grab = Grabber(cfg["backend"], gray=False)
         except Exception as ex:
@@ -947,7 +1018,7 @@ class App(ctk.CTk):
             return
 
         self.log(f"เริ่มใน 5 วินาที  สลับกลับไปที่เกม  (จับภาพด้วย {grab.backend}"
-                 + (", สแกนเฉพาะจุดข้อความ ⚡)" if roi else ", สแกนทั้งจอ)"))
+                 + (", สแกนเฉพาะจุดข้อความ ⚡)" if roi else ", สแกนทั้งจอ จะจำตำแหน่งเองเมื่อเจอข้อความครั้งแรก)"))
         if not self.sleep(5):
             grab.close()
             return
@@ -967,10 +1038,20 @@ class App(ctk.CTk):
                     if frame is not None:
                         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
                         if gray.shape[0] >= tpl.shape[0] and gray.shape[1] >= tpl.shape[1]:
-                            sc = match_score(gray, tpl, tpl_bin)
+                            sc, loc = match_score(gray, tpl, tpl_bin)
                             best = max(best, sc)
                             if sc >= cfg["threshold"]:
                                 hit = True
+                                if roi is None and scr:
+                                    # เรียนรู้ตำแหน่งข้อความ ครั้งต่อไปสแกนเฉพาะจุดนี้
+                                    pad = 60
+                                    x, y = max(0, loc[0] - pad), max(0, loc[1] - pad)
+                                    roi = (x, y, min(scr[0] - x, tpl.shape[1] + 2 * pad),
+                                           min(scr[1] - y, tpl.shape[0] + 2 * pad))
+                                    cfg["bite_roi"] = [loc[0], loc[1], tpl.shape[1], tpl.shape[0]]
+                                    cfg["bite_src"] = scr
+                                    self.save_config()
+                                    self.log("⚡ จำตำแหน่งข้อความแล้ว  รอบต่อไปสแกนเฉพาะจุด")
                                 break
                     if time.time() - last_log > 3:
                         last_log = time.time()
