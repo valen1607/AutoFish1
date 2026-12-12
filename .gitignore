@@ -1,0 +1,8 @@
+__pycache__/
+build/
+dist/
+*.spec
+config.json
+capture.png
+debug_bar.png
+bar_source.png
