@@ -51,6 +51,7 @@ DEFAULTS = {
     "wait_min": 2.0,
     "wait_max": 4.0,
     # มินิเกม
+    "input_mode": "scancode",
     "bar_region": None,      # [x, y, w, h] ของแถบแนวตั้ง (พิกัดบนหน้าจอหลัก)
     "bar_src": None,         # [กว้าง, สูง] ของภาพที่ใช้ครอปแถบ
     "bite_roi": None,        # [x, y, w, h] ตำแหน่งข้อความ "กดเพื่อเริ่มดึง"
@@ -67,11 +68,111 @@ BG_CARD = "#1b1f27"
 pydirectinput.PAUSE = 0.0
 
 
+# ---------------------------------------------------------------- ส่งปุ่มเข้าเกม
+# scancode = SendInput แบบ scancode (เข้ากับเกมส่วนใหญ่ รวมถึงเกมที่อ่าน DirectInput)
+# vk       = SendInput แบบ virtual-key
+# pydirectinput / keyboard = ไลบรารีเดิม (ใช้เป็นตัวสำรอง)
+SCAN = {"space": 0x39, "enter": 0x1C, "tab": 0x0F, "esc": 0x01,
+        "shift": 0x2A, "ctrl": 0x1D, "alt": 0x38, "backspace": 0x0E}
+for _i, _c in enumerate("qwertyuiop"):
+    SCAN[_c] = 0x10 + _i
+for _i, _c in enumerate("asdfghjkl"):
+    SCAN[_c] = 0x1E + _i
+for _i, _c in enumerate("zxcvbnm"):
+    SCAN[_c] = 0x2C + _i
+for _i, _c in enumerate("1234567890"):
+    SCAN[_c] = 0x02 + _i
+for _i in range(10):
+    SCAN[f"f{_i + 1}"] = 0x3B + _i
+VKEY = {"space": 0x20, "enter": 0x0D, "tab": 0x09, "esc": 0x1B,
+        "shift": 0x10, "ctrl": 0x11, "alt": 0x12, "backspace": 0x08}
+for _c in "abcdefghijklmnopqrstuvwxyz0123456789":
+    VKEY[_c] = ord(_c.upper())
+for _i in range(10):
+    VKEY[f"f{_i + 1}"] = 0x70 + _i
+
+INPUT_MODE = "scancode"
+
+
+def set_input_mode(mode):
+    global INPUT_MODE
+    INPUT_MODE = mode
+
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
+
+    _ULONG_PTR = ctypes.c_size_t
+
+    class _KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                    ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                    ("dwExtraInfo", _ULONG_PTR)]
+
+    class _MOUSEINPUT(ctypes.Structure):
+        _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                    ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", _ULONG_PTR)]
+
+    class _HARDWAREINPUT(ctypes.Structure):
+        _fields_ = [("uMsg", wintypes.DWORD), ("wParamL", wintypes.WORD),
+                    ("wParamH", wintypes.WORD)]
+
+    class _INPUTUNION(ctypes.Union):
+        _fields_ = [("ki", _KEYBDINPUT), ("mi", _MOUSEINPUT), ("hi", _HARDWAREINPUT)]
+
+    class _INPUT(ctypes.Structure):
+        _fields_ = [("type", wintypes.DWORD), ("u", _INPUTUNION)]
+
+    def _send(vk, scan, flags):
+        inp = _INPUT(1, _INPUTUNION(ki=_KEYBDINPUT(vk, scan, flags, 0, 0)))
+        ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
+
+
+def _raw(key, up):
+    key = key.lower()
+    if INPUT_MODE == "vk":
+        _send(VKEY.get(key, 0), SCAN.get(key, 0), 0x0002 if up else 0)
+    else:  # scancode
+        _send(0, SCAN[key], 0x0008 | (0x0002 if up else 0))
+
+
+def key_down(key):
+    k = key.lower()
+    if INPUT_MODE == "pydirectinput":
+        pydirectinput.keyDown(k)
+    elif INPUT_MODE == "keyboard":
+        keyboard.press(k)
+    else:
+        if k not in SCAN:
+            raise ValueError(f"ไม่รู้จักปุ่ม '{key}' (ใช้ได้: a-z, 0-9, space, enter, tab, esc, shift, ctrl, alt, f1-f10)")
+        _raw(k, False)
+
+
+def key_up(key):
+    k = key.lower()
+    if INPUT_MODE == "pydirectinput":
+        pydirectinput.keyUp(k)
+    elif INPUT_MODE == "keyboard":
+        keyboard.release(k)
+    else:
+        if k in SCAN:
+            _raw(k, True)
+
+
 def tap(key, hold=0.09):
     """กดปุ่มแล้วค้างสั้นๆ (เกมส่วนใหญ่ไม่รับการกดที่เร็วเกินไป)"""
-    pydirectinput.keyDown(key)
+    key_down(key)
     time.sleep(hold + random.uniform(0, 0.04))
-    pydirectinput.keyUp(key)
+    key_up(key)
+
+
+def is_admin():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
 
 
 def match_score(gray, tpl, tpl_bin):
@@ -269,8 +370,8 @@ class App(ctk.CTk):
         ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("blue")
         self.title("Fishing Bot")
-        self.geometry("760x780")
-        self.minsize(720, 740)
+        self.geometry("760x880")
+        self.minsize(720, 840)
         self.configure(fg_color="#11141a")
 
         self.cfg = dict(DEFAULTS)
@@ -291,7 +392,10 @@ class App(ctk.CTk):
         keyboard.add_hotkey("f10", lambda: self.after(0, self.stop))
         keyboard.add_hotkey("f8", lambda: self.after(0, self.take_shot))
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        set_input_mode(self.cfg["input_mode"])
         self.log("พร้อมใช้งาน  |  F8 แคปหน้าจอ  •  F9 เริ่ม/หยุด  •  F10 หยุดฉุกเฉิน")
+        if sys.platform == "win32" and not is_admin():
+            self.log("⚠ โปรแกรมไม่ได้รันแบบ Administrator เกมอาจไม่รับปุ่ม (เปิดโปรแกรมด้วย Run as administrator)")
 
     # ---------------- ui
     def card(self, parent, title):
@@ -345,7 +449,17 @@ class App(ctk.CTk):
                                               selected_hover_color="#1aa0a2",
                                               unselected_color="#2a2f3a")
         self.backend.set(self.cfg["backend"])
-        self.backend.pack(fill="x", padx=16, pady=(2, 14))
+        self.backend.pack(fill="x", padx=16, pady=(2, 6))
+        ctk.CTkLabel(c1, text="วิธีส่งปุ่มเข้าเกม").pack(anchor="w", padx=16)
+        self.input_mode = ctk.CTkOptionMenu(
+            c1, values=["scancode", "vk", "pydirectinput", "keyboard"],
+            fg_color="#2a2f3a", button_color=ACCENT, button_hover_color="#1aa0a2",
+            command=set_input_mode)
+        self.input_mode.set(self.cfg["input_mode"])
+        self.input_mode.pack(fill="x", padx=16, pady=(2, 6))
+        ctk.CTkButton(c1, text="⌨ ทดสอบกดปุ่ม (รอ 3 วิ)", fg_color="#2a2f3a",
+                      hover_color="#3a4150", command=self.test_key
+                      ).pack(fill="x", padx=16, pady=(0, 14))
 
         # settings: timing
         c2 = self.card(body, "ความแม่นและเวลา")
@@ -484,6 +598,7 @@ class App(ctk.CTk):
         try:
             cfg = {
                 "backend": self.backend.get(),
+                "input_mode": self.input_mode.get(),
                 "use_cast": bool(self.use_cast.get()),
                 "cast_key": self.cast_key.get().strip(),
                 "reel_key": self.reel_key.get().strip() or "space",
@@ -509,6 +624,7 @@ class App(ctk.CTk):
             self.log("⚠ ค่าต่ำสุดต้องไม่มากกว่าค่าสูงสุด")
             return False
         self.cfg = cfg
+        set_input_mode(cfg["input_mode"])
         self.save_config()
         return True
 
@@ -639,6 +755,31 @@ class App(ctk.CTk):
         vis = cv2.resize(vis, None, fx=3, fy=3, interpolation=cv2.INTER_NEAREST)
         cv2.imwrite(DEBUG_FILE, vis)
 
+    def test_key(self):
+        """ทดสอบส่งปุ่ม: สลับไปที่เกม (หรือ Notepad) ภายใน 3 วินาที"""
+        if self.running:
+            self.log("หยุดบอทก่อนแล้วค่อยทดสอบ")
+            return
+        mode = self.input_mode.get()
+        key = self.reel_key.get().strip() or "space"
+        set_input_mode(mode)
+        self.log(f"⌨ ทดสอบ: สลับไปหน้าเกมภายใน 3 วิ  จะกด {key} 3 ครั้ง (วิธี {mode})")
+
+        def work():
+            try:
+                time.sleep(3)
+                for i in range(3):
+                    key_down(key)
+                    time.sleep(0.3)
+                    key_up(key)
+                    self.log(f"   กด {key} ครั้งที่ {i + 1}")
+                    time.sleep(0.5)
+                self.log("⌨ ทดสอบเสร็จ  ถ้าเกมไม่ตอบสนอง ให้ลองเปลี่ยน 'วิธีส่งปุ่มเข้าเกม'")
+            except Exception as ex:
+                self.log(f"⚠ ส่งปุ่มไม่สำเร็จ: {ex}")
+
+        threading.Thread(target=work, daemon=True).start()
+
     # ---------------- control
     def toggle(self):
         self.stop() if self.running else self.start()
@@ -703,10 +844,10 @@ class App(ctk.CTk):
         def set_hold(want):
             nonlocal held
             if want and not held:
-                pydirectinput.keyDown(key)
+                key_down(key)
                 held = True
             elif not want and held:
-                pydirectinput.keyUp(key)
+                key_up(key)
                 held = False
 
         try:
@@ -770,7 +911,7 @@ class App(ctk.CTk):
                     self.log(f"   กรอบ {top}-{bot}  ปลา {fish:.0f}  {'กด' if held else 'ปล่อย'}  ({fps:.0f} เฟรม/วิ)")
         finally:
             try:
-                pydirectinput.keyUp(key)
+                key_up(key)
             except Exception:
                 pass
         return seen
@@ -844,7 +985,7 @@ class App(ctk.CTk):
                     if wait > 0 and not self.sleep(wait):
                         break
                     # กดค้างต่อเนื่องเข้ามินิเกมเลย (ไม่ปล่อย) เพื่อไม่ให้เสียเวลา
-                    pydirectinput.keyDown(cfg["reel_key"])
+                    key_down(cfg["reel_key"])
                     self.log(f"✅ ปลากินเบ็ด  กด {cfg['reel_key']}")
                     if self.play_minigame(grab, cfg, held=True):
                         self.catches += 1
@@ -859,7 +1000,7 @@ class App(ctk.CTk):
             self.after(0, self.stop)
         finally:
             try:
-                pydirectinput.keyUp(cfg["reel_key"])
+                key_up(cfg["reel_key"])
             except Exception:
                 pass
             grab.close()
