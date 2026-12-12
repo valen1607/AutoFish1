@@ -44,7 +44,7 @@ DEFAULTS = {
     "use_cast": True,
     "cast_key": "n",
     "reel_key": "space",
-    "threshold": 0.7,
+    "threshold": 0.85,
     "timeout": 30,
     "react_min": 0.0,
     "react_max": 0.05,
@@ -175,14 +175,34 @@ def is_admin():
         return False
 
 
-def match_score(gray, tpl, tpl_bin):
+def make_tpl(tpl_gray):
+    """เตรียมแม่แบบ 'เส้นตัวอักษรสว่าง' จากภาพต้นแบบ (ไม่สนพื้นหลังโปร่งใส)"""
+    thr = max(120.0, 0.93 * float(np.percentile(tpl_gray, 97)))
+    m = (tpl_gray >= thr).astype(np.float32)
+    if m.sum() < 12:                       # ข้อความไม่ขาวพอ -> เอา 15% ที่สว่างสุด
+        thr = float(np.percentile(tpl_gray, 85))
+        m = (tpl_gray >= thr).astype(np.float32)
+    k = np.ones((3, 3), np.uint8)
+    return {"m": m, "d": cv2.dilate(m, k), "n": float(m.sum()), "thr": thr,
+            "ones": np.ones(m.shape, np.float32)}
+
+
+def match_score(gray, tpl, T):
     """คืน (คะแนนความเหมือน 0-1, ตำแหน่งมุมซ้ายบน)
-    ลองทั้งภาพเทาปกติ และภาพขาวดำ (ทนพื้นหลังโปร่งใสที่เปลี่ยนไป)"""
+    ใช้ 2 วิธีแล้วเอาค่าสูงกว่า:
+      1) เทียบภาพเทาตรงๆ
+      2) เทียบเฉพาะ 'เส้นตัวอักษรสว่าง' (recall×precision) ทนพื้นหลังที่เปลี่ยนไป"""
     r1 = np.nan_to_num(cv2.matchTemplate(gray, tpl, cv2.TM_CCOEFF_NORMED))
     _, m1, _, l1 = cv2.minMaxLoc(r1)
-    _, g_bin = cv2.threshold(gray, 170, 255, cv2.THRESH_BINARY)
-    r2 = np.nan_to_num(cv2.matchTemplate(g_bin, tpl_bin, cv2.TM_CCOEFF_NORMED))
-    _, m2, _, l2 = cv2.minMaxLoc(r2)
+
+    f = (gray >= T["thr"]).astype(np.float32)
+    fd = cv2.dilate(f, np.ones((3, 3), np.uint8))
+    rec = cv2.matchTemplate(fd, T["m"], cv2.TM_CCORR) / max(T["n"], 1.0)
+    ov = cv2.matchTemplate(f, T["d"], cv2.TM_CCORR)
+    win = cv2.matchTemplate(f, T["ones"], cv2.TM_CCORR) + 1.0
+    prec = ov / win
+    sc2 = np.sqrt(np.clip(rec, 0, 1)) * np.clip(prec, 0, 1)   # เน้น precision กันตัวอักษรอื่นๆ บนจอ
+    _, m2, _, l2 = cv2.minMaxLoc(sc2)
     return (float(m1), l1) if m1 >= m2 else (float(m2), l2)
 
 
@@ -773,7 +793,7 @@ class App(ctk.CTk):
             g = None
             try:
                 tpl = cv2.imread(TEMPLATE_FILE, 0)
-                _, tb = cv2.threshold(tpl, 170, 255, cv2.THRESH_BINARY)
+                tb = make_tpl(tpl)
                 time.sleep(4)
                 g = Grabber(backend, gray=False)
                 best, n = 0.0, 0
@@ -980,7 +1000,7 @@ class App(ctk.CTk):
             self.log("⚠ อ่าน bite.png ไม่ได้")
             self.after(0, self.stop)
             return
-        _, tpl_bin = cv2.threshold(tpl, 170, 255, cv2.THRESH_BINARY)
+        tpl_bin = make_tpl(tpl)
 
         # สแกนเฉพาะรอบๆ ตำแหน่งข้อความที่ครอปไว้ -> เร็วกว่าสแกนทั้งจอมาก
         roi = None
